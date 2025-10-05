@@ -18,11 +18,19 @@ var (
 	portServices map[int]string
 )
 
+type scanResult struct {
+	index   int
+	port    int
+	state   string
+	service string
+}
+
+// hello
 func main() {
 	host, portSpec, timeout, err := parseInput(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		fmt.Fprintf(os.Stderr, "Usage: %s <host> <port1,port2,...> [-t timeout_ms]\n", os.Args[0])
+		printUsage()
 		os.Exit(1)
 	}
 
@@ -32,21 +40,48 @@ func main() {
 		os.Exit(1)
 	}
 
+	results := make([]scanResult, len(ports))
+	resultCh := make(chan scanResult)
+
+	var wg sync.WaitGroup
+	for index, port := range ports {
+		wg.Add(1)
+		go func(idx, port int) {
+			defer wg.Done()
+
+			address := net.JoinHostPort(host, strconv.Itoa(port))
+			conn, err := net.DialTimeout("tcp", address, timeout)
+
+			state := "open"
+			if err != nil {
+				state = "closed"
+			}
+
+			if conn != nil {
+				conn.Close()
+			}
+
+			resultCh <- scanResult{
+				index:   idx,
+				port:    port,
+				state:   state,
+				service: serviceName(port),
+			}
+		}(index, port)
+	}
+
+	go func() {
+		wg.Wait()
+		close(resultCh)
+	}()
+
+	for result := range resultCh {
+		results[result.index] = result
+	}
+
 	fmt.Println("PORT STATE SERVICE")
-	for _, port := range ports {
-		address := net.JoinHostPort(host, strconv.Itoa(port))
-		conn, err := net.DialTimeout("tcp", address, timeout)
-
-		state := "open"
-		if err != nil {
-			state = "closed"
-		}
-
-		if conn != nil {
-			conn.Close()
-		}
-
-		fmt.Printf("%d/tcp %s %s\n", port, state, serviceName(port))
+	for _, result := range results {
+		fmt.Printf("%d/tcp %s %s\n", result.port, result.state, result.service)
 	}
 }
 
@@ -186,4 +221,8 @@ func loadServiceNames() {
 			portServices[port] = name
 		}
 	}
+}
+
+func printUsage() {
+	fmt.Fprintf(os.Stderr, "Usage: %s <host> <port1,port2,...> [-t timeout_ms]\n", os.Args[0])
 }
